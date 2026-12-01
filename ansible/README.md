@@ -172,16 +172,21 @@ free.
 `/data/rke2/containerd` (kosmos: `/var/lib/longhorn-data/rke2/containerd`) and bind-mounts it back at the original path, so the
 RKE2 and Rancher configuration stay untouched. Per node, one at a time:
 
-1. Refuses to start unless every node is Ready, no Longhorn volume is degraded
-   and no CloudNativePG primary runs on the node (promote a replica first).
+1. Refuses to start unless losing the node leaves every cluster whole: all
+   nodes Ready, all etcd members ready, no Longhorn volume degraded, every
+   replicated workload with a pod on the node (StatefulSets, Postgres, Kafka,
+   ...) fully Ready elsewhere, and no CloudNativePG primary on the node
+   (promote a replica first: `kubectl cnpg promote <cluster> <instance>`).
 2. Copies the store while the node runs (the slow part, no downtime).
-3. Cordons the node and moves Deployment pods elsewhere (single-replica ones by
-   `rollout restart`, so their new pod is up first).
+3. Cordons the node and moves what can run elsewhere: Deployment pods
+   (single-replica ones by `rollout restart`, so their new pod is up first),
+   StatefulSet pods without volumes such as Tailscale proxies, and Longhorn
+   share managers (the servers behind RWX volumes).
 4. Stops rke2, copies the last changes, keeps the original as
    `containerd.pre-relocate`, mounts the copy (fstab, plus a systemd drop-in so
    rke2 never starts without the mount), starts rke2 and waits for Ready.
-   About 5 minutes in which the node's StatefulSet and DaemonSet pods are down;
-   Airflow tasks running there are killed and retried.
+   About 2 minutes in which the node's remaining pods are down (on typhoon:
+   20:11:08 to 20:13:17); Airflow tasks running there are killed and retried.
 5. Uncordons, then waits until Longhorn has rebuilt every replica before the
    next node.
 
