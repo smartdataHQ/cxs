@@ -27,9 +27,12 @@
   ansible.builtin.meta: end_host
   when: containerd_mounted.rc == 0
 
-- name: Refuse to start while a node is not Ready or a Longhorn volume is degraded
+# A primary would be down for the whole stop; switch it to a replica first.
+- name: Refuse to start while a node is not Ready, a Longhorn volume is degraded, or a Postgres primary runs here
   ansible.builtin.shell: |
     set -o pipefail
+    kubectl get pods -A -l cnpg.io/instanceRole=primary --field-selector spec.nodeName={{ inventory_hostname }} --no-headers \
+      | awk '{print "Postgres primary " $1 "/" $2 " runs here; promote a replica first"}'
     kubectl get nodes --no-headers | awk '$2 != "Ready" {print "node " $1 " is " $2}'
     kubectl get volumes.longhorn.io -n longhorn-system --no-headers \
       -o custom-columns=NAME:.metadata.name,ROBUSTNESS:.status.robustness | awk '$2 == "degraded" {print "volume " $1 " is degraded"}'

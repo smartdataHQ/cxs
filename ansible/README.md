@@ -163,16 +163,17 @@ ansible data_nodes -m shell -a "lsblk | grep nvme"
 
 RKE2 keeps containerd's images and container layers in
 `/var/lib/rancher/rke2/agent/containerd`, on each node's 100G system disk.
-On typhoon, ethos and nexus that store is ~60G, which leaves the system disk
-above 80% and pushes the kubelet into DiskPressure (pods evicted; the
-registry went down this way on 2026-12-01). Their `/data` disks have terabytes
+On typhoon, ethos and nexus that store is ~60G of a 100G system disk, on
+kosmos 166G of 241G, which leaves each above 80% and pushes the kubelet into DiskPressure (pods evicted; the
+registry went down this way on 2026-12-01). Their data disks have terabytes
 free.
 
 `playbooks/rke2-containerd-relocate.yml` copies the store to
-`/data/rke2/containerd` and bind-mounts it back at the original path, so the
+`/data/rke2/containerd` (kosmos: `/var/lib/longhorn-data/rke2/containerd`) and bind-mounts it back at the original path, so the
 RKE2 and Rancher configuration stay untouched. Per node, one at a time:
 
-1. Refuses to start unless every node is Ready and no Longhorn volume is degraded.
+1. Refuses to start unless every node is Ready, no Longhorn volume is degraded
+   and no CloudNativePG primary runs on the node (promote a replica first).
 2. Copies the store while the node runs (the slow part, no downtime).
 3. Cordons the node and moves Deployment pods elsewhere (single-replica ones by
    `rollout restart`, so their new pod is up first).
@@ -199,5 +200,7 @@ ansible-playbook -i inventories/rke2.ini playbooks/rke2-containerd-relocate.yml 
 Check a node: `findmnt /var/lib/rancher/rke2/agent/containerd` shows the
 `/data` device, and `df -h /` has dropped by the store's size after cleanup.
 
-kosmos has no data disk (238G system disk, 166G of it containerd), so it is
-not in the inventory; tornado's system disk is 1.9T.
+kosmos has one 4T NVMe split into a 241G system volume (166G of it
+containerd) and a 3.4T volume at `/var/lib/longhorn-data`, so its store goes
+there (inventory host vars). It runs the `postgres-ha` primary, so promote a
+replica before its turn. tornado's system disk is 1.9T, so it is left alone.
