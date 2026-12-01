@@ -159,3 +159,45 @@ ansible data_nodes -m shell -a "lsblk | grep nvme"
 2. **Capacity Planning**: Prevent future storage crises  
 3. **Reduced MTTR**: Faster incident response with real-time visibility
 4. **Risk Mitigation**: Monitor fundamental RAID-0 architecture risks
+## RKE2: containerd on the data disk
+
+RKE2 keeps containerd's images and container layers in
+`/var/lib/rancher/rke2/agent/containerd`, on each node's 100G system disk.
+On typhoon, ethos and nexus that store is ~60G, which leaves the system disk
+above 80% and pushes the kubelet into DiskPressure (pods evicted; the
+registry went down this way on 2026-12-01). Their `/data` disks have terabytes
+free.
+
+`playbooks/rke2-containerd-relocate.yml` copies the store to
+`/data/rke2/containerd` and bind-mounts it back at the original path, so the
+RKE2 and Rancher configuration stay untouched. Per node, one at a time:
+
+1. Refuses to start unless every node is Ready and no Longhorn volume is degraded.
+2. Copies the store while the node runs (the slow part, no downtime).
+3. Cordons the node and moves Deployment pods elsewhere (single-replica ones by
+   `rollout restart`, so their new pod is up first).
+4. Stops rke2, copies the last changes, keeps the original as
+   `containerd.pre-relocate`, mounts the copy (fstab, plus a systemd drop-in so
+   rke2 never starts without the mount), starts rke2 and waits for Ready.
+   About 5 minutes in which the node's StatefulSet and DaemonSet pods are down;
+   Airflow tasks running there are killed and retried.
+5. Uncordons, then waits until Longhorn has rebuilt every replica before the
+   next node.
+
+If anything in step 4 fails, it puts the original store back, starts rke2 on
+it and stops; the node stays cordoned.
+
+```bash
+cd ansible
+ansible-playbook -i inventories/rke2.ini playbooks/rke2-containerd-relocate.yml -l typhoon -K
+# after typhoon looks right, the rest:
+ansible-playbook -i inventories/rke2.ini playbooks/rke2-containerd-relocate.yml -K
+# a day later, free the ~60G on each system disk:
+ansible-playbook -i inventories/rke2.ini playbooks/rke2-containerd-relocate.yml -K --tags cleanup
+```
+
+Check a node: `findmnt /var/lib/rancher/rke2/agent/containerd` shows the
+`/data` device, and `df -h /` has dropped by the store's size after cleanup.
+
+kosmos has no data disk (238G system disk, 166G of it containerd), so it is
+not in the inventory; tornado's system disk is 1.9T.

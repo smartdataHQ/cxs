@@ -1,0 +1,13 @@
+---
+# Move containerd's store (images, container layers) from the system disk to
+# /data, one node at a time. Runbook: ansible/README.md, "RKE2: containerd on
+# the data disk".
+#
+#   ansible-playbook -i inventories/rke2.ini playbooks/rke2-containerd-relocate.yml -l typhoon -K
+- name: Move containerd onto the data disk
+  hosts: rke2_nodes
+  serial: 1
+  become: true
+  gather_facts: false
+  roles:
+    - rke2-containerd-relocate

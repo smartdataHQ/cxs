@@ -1,0 +1,176 @@
+---
+# Moves containerd's store from the system disk to {{ containerd_target_mount }}
+# and bind-mounts it back at the same path, so RKE2 and Rancher config stay
+# untouched. Runbook: ansible/README.md, "RKE2: containerd on the data disk".
+
+- name: Find the rke2 service on this node
+  ansible.builtin.shell: systemctl is-enabled --quiet rke2-server && echo rke2-server || echo rke2-agent
+  register: rke2_service
+  changed_when: false
+  tags: [always]
+
+- name: Check whether containerd is already bind-mounted
+  ansible.builtin.command: mountpoint -q {{ containerd_dir }}
+  register: containerd_mounted
+  changed_when: false
+  failed_when: false
+  tags: [always]
+
+- name: Delete the original store kept for rollback
+  ansible.builtin.file:
+    path: "{{ containerd_backup_dir }}"
+    state: absent
+  when: containerd_mounted.rc == 0
+  tags: [never, cleanup]
+
+- name: Skip a node that is already done
+  ansible.builtin.meta: end_host
+  when: containerd_mounted.rc == 0
+
+- name: Refuse to start while a node is not Ready or a Longhorn volume is degraded
+  ansible.builtin.shell: |
+    set -o pipefail
+    kubectl get nodes --no-headers | awk '$2 != "Ready" {print "node " $1 " is " $2}'
+    kubectl get volumes.longhorn.io -n longhorn-system --no-headers \
+      -o custom-columns=NAME:.metadata.name,ROBUSTNESS:.status.robustness | awk '$2 == "degraded" {print "volume " $1 " is degraded"}'
+  args:
+    executable: /bin/bash
+  register: cluster_health
+  changed_when: false
+  failed_when: cluster_health.rc != 0 or cluster_health.stdout != ""
+  delegate_to: localhost
+  become: false
+
+- name: Check that the target is a separate filesystem
+  ansible.builtin.command: mountpoint -q {{ containerd_target_mount }}
+  changed_when: false
+
+- name: Measure the store and the free space on the target
+  ansible.builtin.shell: |
+    set -o pipefail
+    echo "$(du -xsb {{ containerd_dir }} | cut -f1) $(df -B1 --output=avail {{ containerd_target_mount }} | tail -1)"
+  args:
+    executable: /bin/bash
+  register: sizes
+  changed_when: false
+
+- name: Require room for the store twice over
+  ansible.builtin.assert:
+    that: (sizes.stdout.split()[1] | int) > 2 * (sizes.stdout.split()[0] | int)
+    fail_msg: "{{ containerd_target_mount }} lacks room for the {{ (sizes.stdout.split()[0] | int / 1e9) | round }}G store"
+
+- name: Create the target directory
+  ansible.builtin.file:
+    path: "{{ containerd_target_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+# The node keeps running; pass 2 copies what changed in the meantime.
+- name: Copy the store while the node runs (pass 1)
+  ansible.builtin.command: rsync -aHAXSx --numeric-ids --delete {{ containerd_dir }}/ {{ containerd_target_dir }}/
+  register: rsync_live
+  failed_when: rsync_live.rc not in [0, 24]  # 24: files vanished mid-copy
+  async: 7200
+  poll: 15
+
+- name: Cordon the node
+  ansible.builtin.command: kubectl cordon {{ inventory_hostname }}
+  delegate_to: localhost
+  become: false
+
+- name: Move Deployment pods to other nodes
+  ansible.builtin.command: "{{ role_path }}/files/move-deployments.sh {{ inventory_hostname }}"
+  delegate_to: localhost
+  become: false
+
+- name: Switch containerd to the data disk
+  block:
+    - name: Stop rke2
+      ansible.builtin.systemd_service:
+        name: "{{ rke2_service.stdout }}"
+        state: stopped
+
+    - name: Stop all containers and release their mounts
+      ansible.builtin.command: /usr/local/bin/rke2-killall.sh
+
+    - name: Copy what changed since pass 1 (pass 2)
+      ansible.builtin.command: rsync -aHAXSx --numeric-ids --delete {{ containerd_dir }}/ {{ containerd_target_dir }}/
+
+    - name: Keep the original store for rollback
+      ansible.builtin.command: mv {{ containerd_dir }} {{ containerd_backup_dir }}
+      args:
+        creates: "{{ containerd_backup_dir }}"
+
+    - name: Bind-mount the data disk copy at the original path
+      ansible.posix.mount:
+        src: "{{ containerd_target_dir }}"
+        path: "{{ containerd_dir }}"
+        fstype: none
+        opts: bind,x-systemd.requires-mounts-for={{ containerd_target_mount }}
+        state: mounted
+
+    - name: Create the rke2 drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/{{ rke2_service.stdout }}.service.d
+        state: directory
+        mode: "0755"
+
+    # Without the mount, rke2 would start on an empty store on the system disk.
+    - name: Never start rke2 without the mount
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/{{ rke2_service.stdout }}.service.d/10-containerd-on-data.conf
+        content: |
+          [Unit]
+          RequiresMountsFor={{ containerd_dir }}
+        mode: "0644"
+
+    - name: Start rke2
+      ansible.builtin.systemd_service:
+        name: "{{ rke2_service.stdout }}"
+        state: started
+        daemon_reload: true
+
+    - name: Wait for the node to be Ready
+      ansible.builtin.command: kubectl wait --for=condition=Ready node/{{ inventory_hostname }} --timeout={{ node_ready_timeout }}s
+      delegate_to: localhost
+      become: false
+
+  rescue:
+    - name: Put the original store back and start rke2 on it
+      ansible.builtin.shell: |
+        systemctl stop {{ rke2_service.stdout }}
+        /usr/local/bin/rke2-killall.sh
+        umount {{ containerd_dir }}
+        sed -i '\| {{ containerd_dir }} none bind|d' /etc/fstab
+        rm -f /etc/systemd/system/{{ rke2_service.stdout }}.service.d/10-containerd-on-data.conf
+        systemctl daemon-reload
+        if [ -d {{ containerd_backup_dir }} ] && ! mountpoint -q {{ containerd_dir }}; then
+          { [ ! -e {{ containerd_dir }} ] || rmdir {{ containerd_dir }}; } && mv {{ containerd_backup_dir }} {{ containerd_dir }}
+        fi
+        systemctl start {{ rke2_service.stdout }}
+
+    - name: Stop here
+      ansible.builtin.fail:
+        msg: >-
+          The move failed and was rolled back: containerd runs from the system disk again.
+          {{ inventory_hostname }} stays cordoned; uncordon it once it is Ready.
+
+- name: Uncordon the node
+  ansible.builtin.command: kubectl uncordon {{ inventory_hostname }}
+  delegate_to: localhost
+  become: false
+
+# serial: 1 moves on to the next node only once every replica is back.
+- name: Wait until no Longhorn volume is degraded
+  ansible.builtin.shell: |
+    kubectl get volumes.longhorn.io -n longhorn-system --no-headers \
+      -o custom-columns=R:.status.robustness | grep -cx degraded || true
+  register: degraded
+  until: degraded.stdout | int == 0
+  retries: 120
+  delay: 30
+  changed_when: false
+  delegate_to: localhost
+  become: false
