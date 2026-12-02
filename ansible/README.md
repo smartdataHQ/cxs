@@ -250,7 +250,7 @@ nexus 654Gi, ethos 382Gi, kosmos 798Gi, set 2026-12-02). Keep the reservation
 when resizing or re-adding a disk.
 
 **How this was run.** On 2026-12-01/02 all four nodes were moved with
-`containerd-relocate.sh`-equivalent steps run as a systemd unit through a
-`kubectl debug` node shell, because sudo needs a password. The Ansible role
-performs the same steps but has only been syntax-checked; run it on one node
-first.
+`scripts/rke2/containerd-relocate.sh`, run as a systemd unit through a
+`kubectl debug` node shell because sudo needs a password (usage in the
+script's header). The Ansible role performs the same steps but has only been
+syntax-checked; run it on one node first.
