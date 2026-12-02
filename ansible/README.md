@@ -238,3 +238,19 @@ kosmos has one 4T NVMe split into a 241G system volume (166G of it
 containerd) and a 3.4T volume at `/var/lib/longhorn-data`, so its store goes
 there (inventory host vars). tornado's system disk is 1.9T, so it is left
 alone.
+
+**Longhorn shares these disks now.** On typhoon, nexus and ethos
+(`/data/longhorn`) and kosmos (`/var/lib/longhorn-data`) the Longhorn disk and
+containerd sit on one filesystem, and kubelet measures its image filesystem
+there: images are garbage-collected above 85% use and pods evicted below 15%
+free, so a full Longhorn disk would put the node in DiskPressure again. Each of
+those Longhorn disks therefore reserves 15% of its size plus about twice the
+containerd store (`storageReserved` on the Longhorn node: typhoon 668Gi,
+nexus 654Gi, ethos 382Gi, kosmos 798Gi, set 2026-12-02). Keep the reservation
+when resizing or re-adding a disk.
+
+**How this was run.** On 2026-12-01/02 all four nodes were moved with
+`containerd-relocate.sh`-equivalent steps run as a systemd unit through a
+`kubectl debug` node shell, because sudo needs a password. The Ansible role
+performs the same steps but has only been syntax-checked; run it on one node
+first.
