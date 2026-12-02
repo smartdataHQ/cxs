@@ -159,3 +159,98 @@ ansible data_nodes -m shell -a "lsblk | grep nvme"
 2. **Capacity Planning**: Prevent future storage crises  
 3. **Reduced MTTR**: Faster incident response with real-time visibility
 4. **Risk Mitigation**: Monitor fundamental RAID-0 architecture risks
+## RKE2: containerd on the data disk
+
+RKE2 keeps containerd's images and container layers in
+`/var/lib/rancher/rke2/agent/containerd`, on each node's 100G system disk.
+On typhoon, ethos and nexus that store is ~60G of a 100G system disk, on
+kosmos 166G of 241G, which leaves each above 80% and pushes the kubelet into DiskPressure (pods evicted; the
+registry went down this way on 2026-12-01). Their data disks have terabytes
+free.
+
+`playbooks/rke2-containerd-relocate.yml` copies the store to
+`/data/rke2/containerd` (kosmos: `/var/lib/longhorn-data/rke2/containerd`) and bind-mounts it back at the original path, so the
+RKE2 and Rancher configuration stay untouched. Per node, one at a time:
+
+1. Refuses to start unless losing the node leaves every cluster whole: no
+   Valkey primary on the node (see below), all
+   nodes Ready, all etcd members ready, no Longhorn volume degraded, every
+   replicated workload with a pod on the node (StatefulSets, Postgres, Kafka,
+   ...) fully Ready elsewhere, and no CloudNativePG primary on the node
+   (promote a replica first: `kubectl cnpg promote <cluster> <instance>`).
+2. Copies the store while the node runs (the slow part, no downtime).
+3. Cordons the node and moves what can run elsewhere: Deployment pods
+   (single-replica ones by `rollout restart`, so their new pod is up first),
+   Longhorn share managers (the servers behind RWX volumes), and StatefulSet
+   pods nothing stands in for: those without volumes (Tailscale proxies) and
+   those of single-replica StatefulSets no operator owns (Overpass, ArcadeDB).
+   Their Longhorn volumes follow them. Pods of replicated StatefulSets keep
+   their peers' majority and restart in place.
+4. Stops rke2, copies the last changes, keeps the original as
+   `containerd.pre-relocate`, mounts the copy (fstab, plus a systemd drop-in so
+   rke2 never starts without the mount), starts rke2 and waits for Ready.
+   About 2 minutes in which the node's remaining pods are down (on typhoon:
+   20:11:08 to 20:13:17); Airflow tasks running there are killed and retried.
+5. Uncordons, then waits until Longhorn has rebuilt every replica before the
+   next node.
+
+If anything in step 4 fails, it puts the original store back, starts rke2 on
+it and stops; the node stays cordoned.
+
+```bash
+cd ansible
+ansible-playbook -i inventories/rke2.ini playbooks/rke2-containerd-relocate.yml -l typhoon -K
+# after typhoon looks right, the rest:
+ansible-playbook -i inventories/rke2.ini playbooks/rke2-containerd-relocate.yml -K
+# a day later, free the ~60G on each system disk:
+ansible-playbook -i inventories/rke2.ini playbooks/rke2-containerd-relocate.yml -K --tags cleanup
+```
+
+Check a node: `findmnt /var/lib/rancher/rke2/agent/containerd` shows the
+`/data` device, and `df -h /` has dropped by the store's size after cleanup.
+
+**Valkey primary.** Any restart of the Valkey primary (`valkey-<primary-ordinal>`
+in the `valkey-runtime` ConfigMap) closes Valkey by design: it comes back Not
+Ready, shuts its replicas out and refuses writes until an operator qualifies
+it. On 2026-12-02 moving `valkey-0` off ethos closed Valkey from 03:04 to
+03:33, and app.fraios.dev logins until 03:45 because cxs2's Redis client had
+given up (fixed in cxs2#2616). For the node that runs the
+primary, plan a short window: cordon the node, then run
+`scripts/valkey/move-primary.sh`. It stops `valkey-0` (the topology spread
+rule keeps it off nodes holding a replica), digests the frozen replica and
+the restarted primary (every key's value and expiry, `valkey-digest.lua`),
+and runs `qualify.sh` and `open-writes.sh` only if both replicas stopped at
+the same offset and no key is missing or changed (`valkey-compare.py`);
+otherwise it stops and Valkey stays closed. On 2026-12-02 it moved `valkey-0`
+off kosmos with reads closed for 68 seconds and writes for 111. cxs2
+reconnects on its own since cxs2#2616; check the other Valkey users' logs
+for `Connection is closed`.
+
+**Placement after the switch.** Longhorn may recycle a pod whose volume fails
+to remount after the restart; if the node is still cordoned, the new pod
+lands on another node. The playbook uncordons as soon as the node is Ready.
+On 2026-12-02 a manual run uncordoned 3 minutes late and every stateful pod
+on ethos and kosmos came back elsewhere. Afterwards check that replicated
+workloads run where their manifests want them (e.g. ClickHouse on the
+`fraios.io/clickhouse=true` nodes).
+
+kosmos has one 4T NVMe split into a 241G system volume (166G of it
+containerd) and a 3.4T volume at `/var/lib/longhorn-data`, so its store goes
+there (inventory host vars). tornado's system disk is 1.9T, so it is left
+alone.
+
+**Longhorn shares these disks now.** On typhoon, nexus and ethos
+(`/data/longhorn`) and kosmos (`/var/lib/longhorn-data`) the Longhorn disk and
+containerd sit on one filesystem, and kubelet measures its image filesystem
+there: images are garbage-collected above 85% use and pods evicted below 15%
+free, so a full Longhorn disk would put the node in DiskPressure again. Each of
+those Longhorn disks therefore reserves 15% of its size plus about twice the
+containerd store (`storageReserved` on the Longhorn node: typhoon 668Gi,
+nexus 654Gi, ethos 382Gi, kosmos 798Gi, set 2026-12-02). Keep the reservation
+when resizing or re-adding a disk.
+
+**How this was run.** On 2026-12-01/02 all four nodes were moved with
+`scripts/rke2/containerd-relocate.sh`, run as a systemd unit through a
+`kubectl debug` node shell because sudo needs a password (usage in the
+script's header). The Ansible role performs the same steps but has only been
+syntax-checked; run it on one node first.

@@ -1,0 +1,9 @@
+---
+# RKE2 keeps containerd's images and container layers here, on the system disk.
+containerd_dir: /var/lib/rancher/rke2/agent/containerd
+# The data disk that gets the store instead. Must be its own mount.
+containerd_target_mount: /data
+containerd_target_dir: /data/rke2/containerd
+# The original store is kept here until `--tags cleanup` deletes it.
+containerd_backup_dir: /var/lib/rancher/rke2/agent/containerd.pre-relocate
+node_ready_timeout: 600
