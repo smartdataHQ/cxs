@@ -172,7 +172,8 @@ free.
 `/data/rke2/containerd` (kosmos: `/var/lib/longhorn-data/rke2/containerd`) and bind-mounts it back at the original path, so the
 RKE2 and Rancher configuration stay untouched. Per node, one at a time:
 
-1. Refuses to start unless losing the node leaves every cluster whole: all
+1. Refuses to start unless losing the node leaves every cluster whole: no
+   Valkey primary on the node (see below), all
    nodes Ready, all etcd members ready, no Longhorn volume degraded, every
    replicated workload with a pod on the node (StatefulSets, Postgres, Kafka,
    ...) fully Ready elsewhere, and no CloudNativePG primary on the node
@@ -180,8 +181,11 @@ RKE2 and Rancher configuration stay untouched. Per node, one at a time:
 2. Copies the store while the node runs (the slow part, no downtime).
 3. Cordons the node and moves what can run elsewhere: Deployment pods
    (single-replica ones by `rollout restart`, so their new pod is up first),
-   StatefulSet pods without volumes such as Tailscale proxies, and Longhorn
-   share managers (the servers behind RWX volumes).
+   Longhorn share managers (the servers behind RWX volumes), and StatefulSet
+   pods nothing stands in for: those without volumes (Tailscale proxies) and
+   those of single-replica StatefulSets no operator owns (Overpass, ArcadeDB).
+   Their Longhorn volumes follow them. Pods of replicated StatefulSets keep
+   their peers' majority and restart in place.
 4. Stops rke2, copies the last changes, keeps the original as
    `containerd.pre-relocate`, mounts the copy (fstab, plus a systemd drop-in so
    rke2 never starts without the mount), starts rke2 and waits for Ready.
@@ -205,7 +209,25 @@ ansible-playbook -i inventories/rke2.ini playbooks/rke2-containerd-relocate.yml 
 Check a node: `findmnt /var/lib/rancher/rke2/agent/containerd` shows the
 `/data` device, and `df -h /` has dropped by the store's size after cleanup.
 
+**Valkey primary.** Any restart of the Valkey primary (`valkey-<primary-ordinal>`
+in the `valkey-runtime` ConfigMap) closes Valkey by design: it comes back Not
+Ready, shuts its replicas out and refuses writes until an operator qualifies
+it. cxs2's Redis client gives up meanwhile and keeps failing logins until
+cxs2 restarts. On 2026-12-02 moving `valkey-0` off ethos closed Valkey from
+03:04 to 03:33 and app.fraios.dev until 03:45. For the node that runs the
+primary, plan a short window and then, straight after the switch:
+
+1. Compare: both replicas show the same `master_repl_offset`, and every key
+   a replica holds exists on the primary (`valkey-cli --scan` on the replica,
+   `EXISTS` on the primary).
+2. `kubectl exec -n keydb valkey-0 -c valkey -- sh /config/qualify.sh <run_id> <master_replid>`
+   (both from `valkey-cli info server` / `info replication` on the primary).
+   Reads come back and the replicas resync.
+3. Once `connected_slaves:2`: `kubectl exec -n keydb valkey-0 -c valkey -- sh /config/open-writes.sh`.
+4. `kubectl rollout restart -n cxs2 deploy/cxs2`, then check the other Valkey
+   users' logs for `Connection is closed`.
+
 kosmos has one 4T NVMe split into a 241G system volume (166G of it
 containerd) and a 3.4T volume at `/var/lib/longhorn-data`, so its store goes
-there (inventory host vars). It runs the `postgres-ha` primary, so promote a
-replica before its turn. tornado's system disk is 1.9T, so it is left alone.
+there (inventory host vars). tornado's system disk is 1.9T, so it is left
+alone.
