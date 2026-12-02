@@ -212,20 +212,27 @@ Check a node: `findmnt /var/lib/rancher/rke2/agent/containerd` shows the
 **Valkey primary.** Any restart of the Valkey primary (`valkey-<primary-ordinal>`
 in the `valkey-runtime` ConfigMap) closes Valkey by design: it comes back Not
 Ready, shuts its replicas out and refuses writes until an operator qualifies
-it. cxs2's Redis client gives up meanwhile and keeps failing logins until
-cxs2 restarts. On 2026-12-02 moving `valkey-0` off ethos closed Valkey from
-03:04 to 03:33 and app.fraios.dev until 03:45. For the node that runs the
-primary, plan a short window and then, straight after the switch:
+it. On 2026-12-02 moving `valkey-0` off ethos closed Valkey from 03:04 to
+03:33, and app.fraios.dev logins until 03:45 because cxs2's Redis client had
+given up (fixed in cxs2#2616). For the node that runs the
+primary, plan a short window: cordon the node, then run
+`scripts/valkey/move-primary.sh`. It stops `valkey-0` (the topology spread
+rule keeps it off nodes holding a replica), digests the frozen replica and
+the restarted primary (every key's value and expiry, `valkey-digest.lua`),
+and runs `qualify.sh` and `open-writes.sh` only if both replicas stopped at
+the same offset and no key is missing or changed (`valkey-compare.py`);
+otherwise it stops and Valkey stays closed. On 2026-12-02 it moved `valkey-0`
+off kosmos with reads closed for 68 seconds and writes for 111. cxs2
+reconnects on its own since cxs2#2616; check the other Valkey users' logs
+for `Connection is closed`.
 
-1. Compare: both replicas show the same `master_repl_offset`, and every key
-   a replica holds exists on the primary (`valkey-cli --scan` on the replica,
-   `EXISTS` on the primary).
-2. `kubectl exec -n keydb valkey-0 -c valkey -- sh /config/qualify.sh <run_id> <master_replid>`
-   (both from `valkey-cli info server` / `info replication` on the primary).
-   Reads come back and the replicas resync.
-3. Once `connected_slaves:2`: `kubectl exec -n keydb valkey-0 -c valkey -- sh /config/open-writes.sh`.
-4. `kubectl rollout restart -n cxs2 deploy/cxs2`, then check the other Valkey
-   users' logs for `Connection is closed`.
+**Placement after the switch.** Longhorn may recycle a pod whose volume fails
+to remount after the restart; if the node is still cordoned, the new pod
+lands on another node. The playbook uncordons as soon as the node is Ready.
+On 2026-12-02 a manual run uncordoned 3 minutes late and every stateful pod
+on ethos and kosmos came back elsewhere. Afterwards check that replicated
+workloads run where their manifests want them (e.g. ClickHouse on the
+`fraios.io/clickhouse=true` nodes).
 
 kosmos has one 4T NVMe split into a 241G system volume (166G of it
 containerd) and a 3.4T volume at `/var/lib/longhorn-data`, so its store goes
