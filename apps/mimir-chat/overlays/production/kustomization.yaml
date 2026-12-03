@@ -9,14 +9,13 @@ resources:
 
 # mimir.contextsuite.com is the playground for signing in with WorkOS and
 # reading dialogues from cxs2 (smartdataHQ/mimir#160, now on mimir main).
+# It names no agent of its own: agents are opened at `/<identifier>`, and each
+# one's access settings in cxs2 decide who gets in.
 patches:
   - target:
       kind: ConfigMap
       name: mimir-chat-config
     patch: |-
-      - op: add
-        path: /data/BOT_IDENTIFIER
-        value: "experiment_session"
       - op: add
         path: /data/CXS2_API
         value: "https://app.fraios.dev"
