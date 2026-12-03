@@ -4,3 +4,7 @@ namespace: solutions
 resources:
   - ../../base
   - ctx-suite-light-ingress.yml
+# eu1 clean-up 2026-12-03: stopped, no real users seen. Revert to bring it back.
+replicas:
+  - name: ctx-suite-light
+    count: 0
