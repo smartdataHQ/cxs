@@ -9,3 +9,7 @@ images:
 
 resources:
   - ../../base
+# eu1 clean-up 2026-12-03: stopped, no real users seen. Revert to bring it back.
+replicas:
+  - name: formclient
+    count: 0
