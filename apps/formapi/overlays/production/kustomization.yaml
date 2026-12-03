@@ -9,3 +9,7 @@ namespace: api
 
 resources:
   - ../../base
+# eu1 clean-up 2026-12-03: stopped, no real users seen. Revert to bring it back.
+replicas:
+  - name: formapi
+    count: 0
