@@ -3,7 +3,7 @@ kind: Deployment
 metadata:
   name: n8n-worker
 spec:
-  replicas: 6
+  replicas: 0  # stopped 2026-12-03 (eu1 clean-up); was 6
   selector:
     matchLabels:
       service: n8n-worker

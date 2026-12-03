@@ -3,7 +3,7 @@ kind: Deployment
 metadata:
   name: n8n-webhook
 spec:
-  replicas: 3
+  replicas: 0  # stopped 2026-12-03 (eu1 clean-up); was 3
   selector:
     matchLabels:
       service: n8n-webhook

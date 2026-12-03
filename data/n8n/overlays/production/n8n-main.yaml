@@ -3,7 +3,7 @@ kind: Deployment
 metadata:
   name: n8n
 spec:
-  replicas: 1
+  replicas: 0  # stopped 2026-12-03: idle since 2026-11-05 (eu1 clean-up); was 1
   selector:
     matchLabels:
       service: n8n
