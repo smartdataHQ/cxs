@@ -260,3 +260,24 @@ when resizing or re-adding a disk.
 `kubectl debug` node shell because sudo needs a password (usage in the
 script's header). The Ansible role performs the same steps but has only been
 syntax-checked; run it on one node first.
+
+## Automatic updates
+
+The nodes run Ubuntu's unattended-upgrades every morning (06:00-07:00 UTC).
+After a library update, needrestart restarts every service still using the old
+version, and until 2026-12-04 that included rke2: typhoon's rke2-agent
+restarted 23 times and tornado's rke2-server (an etcd member) 19 times in a
+week. Each restart broke the node's Longhorn engine connections: remote
+replicas failed and were rebuilt (300 GB over typhoon's 1 GbE link on
+2026-12-04, 45 minutes at line rate), engines left stale iSCSI sessions
+behind ("Stale iSCSI sessions" above), and two etcd members restarting
+together would lose quorum.
+
+`playbooks/rke2-needrestart.yml` installs
+`/etc/needrestart/conf.d/90-kubernetes-node.conf`, which tells needrestart
+never to restart rke2-server/agent, containerd, kubelet or iscsid. Updates
+keep installing; the restarts they need wait for a maintenance window.
+`needrestart -b -r l` lists them (`NEEDRESTART-SVC`; `NEEDRESTART-KSTA: 3`
+means a newer kernel is installed and needs a reboot). Do those one node at a
+time: hand the Valkey primary over if it is on the node, drain, restart or
+reboot, uncordon, then run `scripts/longhorn/clean-stale-iscsi.sh <node>`.

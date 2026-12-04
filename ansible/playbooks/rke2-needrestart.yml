@@ -1,0 +1,12 @@
+---
+# Stop unattended-upgrades/needrestart from restarting rke2, containerd,
+# kubelet and iscsid on the RKE2 nodes. Runbook: ansible/README.md,
+# "Automatic updates".
+#
+#   ansible-playbook -i inventories/rke2.ini playbooks/rke2-needrestart.yml -K
+- name: Keep needrestart away from the Kubernetes node services
+  hosts: rke2_nodes
+  become: true
+  gather_facts: false
+  roles:
+    - rke2-needrestart

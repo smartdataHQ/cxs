@@ -1,0 +1,24 @@
+---
+# Keep unattended-upgrades installing updates, but never let needrestart
+# restart the Kubernetes node services. Why: ansible/README.md, "Automatic
+# updates".
+- name: Install the needrestart rule for Kubernetes node services
+  ansible.builtin.copy:
+    src: 90-kubernetes-node.conf
+    dest: /etc/needrestart/conf.d/90-kubernetes-node.conf
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Check that needrestart still parses its configuration
+  ansible.builtin.command: needrestart -b -r l
+  changed_when: false
+
+- name: List the restarts the rule defers
+  ansible.builtin.shell: needrestart -b -r l | grep -E '^NEEDRESTART-(KSTA|SVC)' || true
+  register: needrestart_pending
+  changed_when: false
+
+- name: Show deferred restarts (do them in a drained maintenance window)
+  ansible.builtin.debug:
+    var: needrestart_pending.stdout_lines
