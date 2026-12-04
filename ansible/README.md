@@ -209,22 +209,15 @@ ansible-playbook -i inventories/rke2.ini playbooks/rke2-containerd-relocate.yml 
 Check a node: `findmnt /var/lib/rancher/rke2/agent/containerd` shows the
 `/data` device, and `df -h /` has dropped by the store's size after cleanup.
 
-**Valkey primary.** Any restart of the Valkey primary (`valkey-<primary-ordinal>`
-in the `valkey-runtime` ConfigMap) closes Valkey by design: it comes back Not
-Ready, shuts its replicas out and refuses writes until an operator qualifies
-it. On 2026-12-02 moving `valkey-0` off ethos closed Valkey from 03:04 to
-03:33, and app.fraios.dev logins until 03:45 because cxs2's Redis client had
-given up (fixed in cxs2#2616). For the node that runs the
-primary, plan a short window: cordon the node, then run
-`scripts/valkey/move-primary.sh`. It stops `valkey-0` (the topology spread
-rule keeps it off nodes holding a replica), digests the frozen replica and
-the restarted primary (every key's value and expiry, `valkey-digest.lua`),
-and runs `qualify.sh` and `open-writes.sh` only if both replicas stopped at
-the same offset and no key is missing or changed (`valkey-compare.py`);
-otherwise it stops and Valkey stays closed. On 2026-12-02 it moved `valkey-0`
-off kosmos with reads closed for 68 seconds and writes for 111. cxs2
-reconnects on its own since cxs2#2616; check the other Valkey users' logs
-for `Connection is closed`.
+**Valkey primary.** Valkey fails over with Sentinel since 2026-12-02
+(fraios#1856; design in fraios `docs/superpowers/specs/2026-12-02-valkey-sentinel-failover-design.md`).
+The client Services follow the pod labelled `valkey.fraios.io/role=primary`.
+Stopping the node would cost an unplanned failover (about 7 s without
+writes), so the playbook refuses while the primary runs on the node: delete
+that pod first (`kubectl delete pod -n keydb <pod>`). Its preStop hook hands
+over to a replica in about a second and it returns as a replica. Before
+Sentinel, a restarted primary stayed closed until qualified by hand; that
+procedure and its scripts are gone.
 
 **Placement after the switch.** Longhorn may recycle a pod whose volume fails
 to remount after the restart; if the node is still cordoned, the new pod
@@ -233,6 +226,19 @@ On 2026-12-02 a manual run uncordoned 3 minutes late and every stateful pod
 on ethos and kosmos came back elsewhere. Afterwards check that replicated
 workloads run where their manifests want them (e.g. ClickHouse on the
 `fraios.io/clickhouse=true` nodes).
+
+**Stale iSCSI sessions.** A containerd restart kills the node's Longhorn
+instance-manager, and its engines die without logging out of their iSCSI
+sessions. Longhorn then cannot attach those volumes on that node again ("failed
+to logout target ... (32 - target likely not connected)"): iscsid keeps
+reconnecting to the dead portal and refuses the logout. On 2026-12-02 this held
+`valkey-2` off typhoon for 13 minutes; 37 such sessions were left on ethos,
+kosmos and typhoon. After a node's switch, run
+`scripts/longhorn/clean-stale-iscsi.sh <node>`: it drops the stale sessions by
+restarting iscsid with those records set to give up after one retry, and
+checks that the live sessions, the node's Longhorn pods and the kernel's I/O
+error count are unchanged. If a volume will not attach in the meantime,
+cordon the node so its pod lands elsewhere.
 
 kosmos has one 4T NVMe split into a 241G system volume (166G of it
 containerd) and a 3.4T volume at `/var/lib/longhorn-data`, so its store goes
