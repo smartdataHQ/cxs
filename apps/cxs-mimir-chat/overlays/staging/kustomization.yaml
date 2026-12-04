@@ -5,7 +5,7 @@ namespace: solutions
 
 images:
   - name: quicklookup/mimir-chat
-    newTag: "bbef9a5"
+    newTag: "e86afa8"
 
 configMapGenerator:
   - name: cxs-mimir-web-config
