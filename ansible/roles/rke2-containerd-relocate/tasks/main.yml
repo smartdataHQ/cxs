@@ -28,8 +28,9 @@
   when: containerd_mounted.rc == 0
 
 # Taking this node down must leave every clustered system whole: a primary
-# would be down for the whole stop (switch it to a replica first), a restarted
-# Valkey primary stays closed until an operator qualifies it, and a cluster
+# would be down for the whole stop (switch it to a replica first; for Valkey,
+# deleting the primary pod hands over to a replica in about a second, where the
+# containerd stop would cost an unplanned Sentinel failover), and a cluster
 # that already lacks a member could lose its majority.
 - name: Refuse to start unless every cluster can lose this node
   ansible.builtin.shell: |
@@ -37,9 +38,8 @@
     kubectl get pods -A -l cnpg.io/instanceRole=primary --field-selector spec.nodeName={{ inventory_hostname }} --no-headers \
       | awk '{print "Postgres primary " $1 "/" $2 " runs here; promote a replica first"}'
     kubectl get pods -A -o json | jq -r --arg node {{ inventory_hostname }} -f {{ role_path }}/files/peers.jq
-    kubectl get pods -n keydb --field-selector spec.nodeName={{ inventory_hostname }} --no-headers -o custom-columns=N:.metadata.name \
-      | awk -v p="valkey-$(kubectl get cm -n keydb valkey-runtime -o jsonpath='{.data.primary-ordinal}')" \
-          '$1 == p {print "Valkey primary keydb/" $1 " runs here; its restart closes Valkey until it is qualified (README)"}'
+    kubectl get pods -n keydb -l valkey.fraios.io/role=primary --field-selector spec.nodeName={{ inventory_hostname }} --no-headers \
+      | awk '{print "Valkey primary keydb/" $1 " runs here; hand it over first: kubectl delete pod -n keydb " $1}'
     kubectl get pods -n kube-system -l component=etcd --no-headers | awk '$2 != "1/1" {print "etcd member " $1 " is not ready"}'
     kubectl get nodes --no-headers | awk '$2 != "Ready" {print "node " $1 " is " $2}'
     kubectl get volumes.longhorn.io -n longhorn-system --no-headers \
