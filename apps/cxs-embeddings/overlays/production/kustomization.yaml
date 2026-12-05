@@ -18,7 +18,3 @@ patches:
       - op: add
         path: /metadata/annotations/tailscale.com~1hostname
         value: solutions-cxs-embeddings-prod
-# eu1 clean-up 2026-12-03: stopped, no real users seen. Revert to bring it back.
-replicas:
-  - name: cxs-embeddings
-    count: 0

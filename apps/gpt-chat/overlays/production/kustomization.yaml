@@ -11,7 +11,3 @@ resources:
   - ../../base
 
 # Production uses the default values from base (no patches needed)
-# eu1 clean-up 2026-12-04: stopped, no real users seen. Revert to bring it back.
-replicas:
-  - name: gpt-chat-web
-    count: 0
